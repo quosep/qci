@@ -26,6 +26,31 @@ impl Circuit {
             required_features: vec![], optional_features: vec![], operations: vec![] }
     }
 
+    /// Returns a numeric-only circuit with every symbolic gate parameter resolved.
+    ///
+    /// The source circuit is not mutated. The symbolic-parameters required
+    /// feature is removed from the returned circuit after all expressions bind.
+    pub fn bind_parameters(
+        &self,
+        bindings: &HashMap<String, f64>,
+    ) -> Result<Self, ParameterBindingError> {
+        self.validate()?;
+        let mut bound = self.clone();
+        for operation in &mut bound.operations {
+            if let Operation::Gate(gate) = operation {
+                if !gate.parameter_values.is_empty() {
+                    gate.params = gate.resolve_parameters(bindings)?;
+                    gate.parameter_values.clear();
+                }
+            }
+        }
+        bound
+            .required_features
+            .retain(|feature| feature != "parameters.symbolic");
+        bound.validate()?;
+        Ok(bound)
+    }
+
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self.ir_version != IR_VERSION {
             return Err(ValidationError::InvalidVersion(self.ir_version.clone()));
@@ -278,6 +303,14 @@ impl From<Parameter> for ParameterValue {
 pub enum ParameterType {
     
     AngleF64Rad,
+}
+
+#[derive(Debug, Error)]
+pub enum ParameterBindingError {
+    #[error("source or bound circuit is invalid: {0}")]
+    InvalidCircuit(#[from] ValidationError),
+    #[error("parameter expression binding failed: {0}")]
+    Expression(#[from] ExpressionError),
 }
 
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -536,6 +569,44 @@ mod tests {
         assert!(matches!(
             wrong_type.validate(),
             Err(ValidationError::InvalidParameterExpression { .. })
+        ));
+    }
+
+    #[test]
+    fn circuit_binding_materializes_numeric_parameters_without_mutating_source() {
+        let mut circuit = Circuit::new(1);
+        circuit.required_features.push("parameters.symbolic".into());
+        let mut rotation = GateOperation::new(Gate::Rz, vec![0]);
+        rotation.parameter_values.push(ParameterValue::Expression(
+            ParameterExpression::plus(
+                ParameterExpression::pi(),
+                ParameterExpression::variable("theta", ExpressionType::AngleF64Rad),
+            ),
+        ));
+        circuit.operations.push(Operation::Gate(rotation));
+
+        let bindings = HashMap::from([("theta".to_owned(), 0.25)]);
+        let bound = circuit.bind_parameters(&bindings).unwrap();
+        assert!(circuit.required_features.contains(&"parameters.symbolic".into()));
+        assert_eq!(bound.required_features, Vec::<String>::new());
+        let Operation::Gate(gate) = &bound.operations[0] else { panic!("gate expected"); };
+        assert!(gate.parameter_values.is_empty());
+        assert!((gate.params[0].value - (std::f64::consts::PI + 0.25)).abs() < 1.0e-12);
+        assert!(bound.validate().is_ok());
+    }
+
+    #[test]
+    fn circuit_binding_reports_missing_symbols() {
+        let mut circuit = Circuit::new(1);
+        circuit.required_features.push("parameters.symbolic".into());
+        let mut rotation = GateOperation::new(Gate::Rx, vec![0]);
+        rotation.parameter_values.push(ParameterValue::Expression(
+            ParameterExpression::variable("theta", ExpressionType::AngleF64Rad),
+        ));
+        circuit.operations.push(Operation::Gate(rotation));
+        assert!(matches!(
+            circuit.bind_parameters(&HashMap::new()),
+            Err(ParameterBindingError::Expression(ExpressionError::MissingBinding(name))) if name == "theta"
         ));
     }
 
