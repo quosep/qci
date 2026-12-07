@@ -44,8 +44,11 @@ circuit.operations.push(Operation::Gate(rotation.clone()));
 circuit.validate()?;
 
 let bindings = HashMap::from([("theta".to_owned(), 0.25)]);
-let resolved = rotation.resolve_parameters(&bindings)?;
-assert!((resolved[0].value - (std::f64::consts::PI + 0.25)).abs() < 1e-12);
+let bound = circuit.bind_parameters(&bindings)?;
+let Operation::Gate(bound_rotation) = &bound.operations[0] else {
+    unreachable!("the example circuit contains one gate")
+};
+assert!((bound_rotation.params[0].value - (std::f64::consts::PI + 0.25)).abs() < 1e-12);
 Ok(())
 }
 ```
