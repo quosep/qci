@@ -1,11 +1,11 @@
 @0xd8b6f20a9c43e751;
 
-# QCI 1.1 Cap'n Proto interchange schema.
+# QCI Cap'n Proto interchange schema; compatibility follows the QCI component SemVer.
 # This is an encoding of the normative QCI semantics, not a second IR.
 # Operation order is the order of entries in Circuit.operations.
 
 struct Circuit {
-  irVersion @0 :Text;
+  qciVersion @0 :Text;
   numQubits @1 :UInt32;
   numClbits @2 :UInt32;
   requiredFeatures @3 :List(Text);
