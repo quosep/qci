@@ -292,7 +292,7 @@ pub enum ValidationError {
     DuplicateOperationId(String),
 }
 
-/// QCI rkyv archive profile version 1.
+/// QCI rkyv archive profile version 2.
 ///
 /// The 16-byte header is followed by an aligned rkyv payload. This profile is
 /// intended only for compatible Rust process boundaries, never in-process calls.
