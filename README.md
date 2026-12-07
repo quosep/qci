@@ -25,10 +25,11 @@ Example:
 ```rust
 use std::collections::HashMap;
 use quosep_qci::{
-    Circuit, ExpressionType, Gate, GateOperation, Operation, ParameterExpression,
+    Circuit, ExpressionType, GateOperation, Operation, ParameterExpression,
     ParameterValue,
 };
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
 let mut circuit = Circuit::new(1);
 circuit.required_features.push("parameters.symbolic".into());
 
@@ -45,7 +46,8 @@ circuit.validate()?;
 let bindings = HashMap::from([("theta".to_owned(), 0.25)]);
 let resolved = rotation.resolve_parameters(&bindings)?;
 assert!((resolved[0].value - (std::f64::consts::PI + 0.25)).abs() < 1e-12);
-# Ok::<(), Box<dyn std::error::Error>>(())
+Ok(())
+}
 ```
 
 JSON serialization and compatibility are intentionally not provided.
