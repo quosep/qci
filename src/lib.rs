@@ -315,7 +315,7 @@ pub enum ParameterBindingError {
 
 #[derive(Debug, Error, Clone, PartialEq)]
 pub enum ValidationError {
-    #[error("unsupported IR version: {0}")]
+    #[error("unsupported QCI component version: {0}")]
     UnsupportedVersion(String),
     #[error("operation {operation}: qubit {qubit} outside 0..{count}")]
     QubitOutOfRange { operation: usize, qubit: u32, count: u32 },
