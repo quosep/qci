@@ -35,7 +35,7 @@ impl Circuit {
             _ => false,
         });
         if has_symbolic_parameters && !self.required_features.iter().any(|feature| feature == "parameters.symbolic") {
-            return Err(ValidationError::MissingRequiredFeature("parameters.symbolic".into()));
+            return Err(ValidationError::MissingRequiredFeature { operation: self.operations.iter().position(|operation| matches!(operation, Operation::Gate(gate) if gate.parameter_values.iter().any(|value| matches!(value, ParameterValue::Expression(_))))).unwrap_or(0), feature: "parameters.symbolic".into() });
         }
         let mut ids = HashSet::new();
         for (index, op) in self.operations.iter().enumerate() {
@@ -284,8 +284,8 @@ pub enum ValidationError {
     NonFiniteParameter { operation: usize, gate: Gate },
     #[error("operation {operation}: legacy and canonical parameter representations cannot both be populated")]
     MixedParameterRepresentations { operation: usize },
-    #[error("operation {operation}: missing required feature {0}")]
-    MissingRequiredFeature(String),
+    #[error("operation {operation}: missing required feature {feature}")]
+    MissingRequiredFeature { operation: usize, feature: String },
     #[error("operation {operation}: invalid parameter expression: {message}")]
     InvalidParameterExpression { operation: usize, message: String },
     #[error("duplicate operation id: {0}")]
