@@ -131,6 +131,14 @@ impl ParameterExpression {
         Self::binary(left, right, |left, right| ExpressionNode::Divide { left, right })
     }
 
+    pub(crate) fn variable_types(&self) -> Result<Vec<(String, ExpressionType)>, ExpressionError> {
+        self.expression_type()?;
+        Ok(self.nodes.iter().filter_map(|node| match node {
+            ExpressionNode::Variable { name, value_type } => Some((name.clone(), *value_type)),
+            _ => None,
+        }).collect())
+    }
+
     pub fn expression_type(&self) -> Result<ExpressionType, ExpressionError> {
         self.validate_structure()?;
         self.infer(self.root)
