@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 mod expression;
@@ -38,6 +38,7 @@ impl Circuit {
             return Err(ValidationError::MissingRequiredFeature { operation: self.operations.iter().position(|operation| matches!(operation, Operation::Gate(gate) if gate.parameter_values.iter().any(|value| matches!(value, ParameterValue::Expression(_))))).unwrap_or(0), feature: "parameters.symbolic".into() });
         }
         let mut ids = HashSet::new();
+        let mut symbols = HashMap::<String, ExpressionType>::new();
         for (index, op) in self.operations.iter().enumerate() {
             if let Some(id) = op.op_id() {
                 if !ids.insert(id) {
@@ -45,7 +46,20 @@ impl Circuit {
                 }
             }
             match op {
-                Operation::Gate(gate) => gate.validate(self.num_qubits, index)?,
+                Operation::Gate(gate) => {
+                    gate.validate(self.num_qubits, index)?;
+                    for value in &gate.parameter_values {
+                        if let ParameterValue::Expression(expression) = value {
+                            for (name, value_type) in expression.variable_types().map_err(|error| ValidationError::InvalidParameterExpression { operation: index, message: error.to_string() })? {
+                                if let Some(previous) = symbols.insert(name.clone(), value_type) {
+                                    if previous != value_type {
+                                        return Err(ValidationError::ConflictingSymbolType { operation: index, name, first: previous, second: value_type });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
                 Operation::Barrier { qubits, .. } => {
                     let mut seen = HashSet::new();
                     for &qubit in qubits {
@@ -288,6 +302,8 @@ pub enum ValidationError {
     MissingRequiredFeature { operation: usize, feature: String },
     #[error("operation {operation}: invalid parameter expression: {message}")]
     InvalidParameterExpression { operation: usize, message: String },
+    #[error("operation {operation}: symbol {name} has conflicting types {first:?} and {second:?}")]
+    ConflictingSymbolType { operation: usize, name: String, first: ExpressionType, second: ExpressionType },
     #[error("duplicate operation id: {0}")]
     DuplicateOperationId(String),
 }
@@ -521,6 +537,25 @@ mod tests {
             wrong_type.validate(),
             Err(ValidationError::InvalidParameterExpression { .. })
         ));
+    }
+
+    #[test]
+    fn rejects_conflicting_types_for_the_same_symbol() {
+        let mut circuit = Circuit::new(1);
+        circuit.required_features.push("parameters.symbolic".into());
+        let mut scalar_use = GateOperation::new(Gate::Rz, vec![0]);
+        scalar_use.parameter_values.push(ParameterValue::Expression(
+            ParameterExpression::multiply(
+                ParameterExpression::variable("theta", ExpressionType::ScalarF64),
+                ParameterExpression::angle_radians(2.0),
+            ),
+        ));
+        let mut angle_use = GateOperation::new(Gate::Rx, vec![0]);
+        angle_use.parameter_values.push(ParameterValue::Expression(
+            ParameterExpression::variable("theta", ExpressionType::AngleF64Rad),
+        ));
+        circuit.operations = vec![Operation::Gate(scalar_use), Operation::Gate(angle_use)];
+        assert!(matches!(circuit.validate(), Err(ValidationError::ConflictingSymbolType { .. })));
     }
 
     #[test]
