@@ -607,6 +607,26 @@ mod tests {
 
     #[cfg(feature = "archive")]
     #[test]
+    fn archive_round_trip_preserves_symbolic_parameter_expressions() {
+        let mut circuit = Circuit::new(1);
+        circuit.required_features.push("parameters.symbolic".into());
+        let mut rotation = GateOperation::new(Gate::Rz, vec![0]);
+        rotation.parameter_values.push(ParameterValue::Expression(
+            ParameterExpression::plus(
+                ParameterExpression::pi(),
+                ParameterExpression::variable("theta", ExpressionType::AngleF64Rad),
+            ),
+        ));
+        circuit.operations.push(Operation::Gate(rotation));
+
+        let bytes = circuit.to_archive().unwrap();
+        let decoded = Circuit::from_archive(&bytes).unwrap();
+        assert_eq!(decoded, circuit);
+        assert_eq!(decoded.validate(), Ok(()));
+    }
+
+    #[cfg(feature = "archive")]
+    #[test]
     fn archive_rejects_invalid_structure_and_profile() {
         assert!(Circuit::archive_view(&[0_u8; 32]).is_err());
         let mut invalid = Circuit::new(1);
