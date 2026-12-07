@@ -357,7 +357,7 @@ pub enum ArchiveError {
     Encode(String),
     #[error("invalid QCI archive: {0}")]
     InvalidArchive(String),
-    #[error("unsupported QCI archive profile")]
+    #[error("unsupported QCI component version")]
     UnsupportedVersion,
     #[error("invalid circuit in QCI archive: {0}")]
     InvalidCircuit(#[from] ValidationError),
@@ -390,7 +390,7 @@ impl<'a> CircuitArchiveView<'a> {
 
 #[cfg(feature = "archive")]
 impl Circuit {
-    /// Encodes a semantically valid circuit using the pinned QCI archive profile.
+    /// Encodes a semantically valid circuit using the QCI SemVer archive contract.
     ///
     /// The returned aligned buffer owns all bytes. The circuit is serialized
     /// directly without cloning the full QCI object graph.
@@ -691,13 +691,22 @@ mod tests {
 
     #[cfg(feature = "archive")]
     #[test]
-    fn archive_rejects_invalid_structure_and_profile() {
+    fn archive_rejects_invalid_structure_and_component_version() {
         assert!(Circuit::archive_view(&[0_u8; 32]).is_err());
         let mut invalid = Circuit::new(1);
         invalid.operations.push(Operation::Gate(GateOperation::new(Gate::X, vec![1])));
         assert!(matches!(invalid.to_archive(), Err(ArchiveError::InvalidCircuit(_))));
         let mut bytes = Circuit::new(1).to_archive().unwrap();
-        bytes[8..12].copy_from_slice(b"9999");
-        assert!(matches!(Circuit::archive_view(&bytes), Err(ArchiveError::UnsupportedVersion)));
+        bytes[8] = 1;
+        assert!(matches!(Circuit::archive_view(&bytes), Err(ArchiveError::InvalidArchive(_))));
+
+        let mut old = Circuit::new(1);
+        old.qci_version = "0.2.0".into();
+        let payload = rkyv::to_bytes::<rkyv::rancor::Error>(&old).unwrap();
+        let mut old_archive = rkyv::util::AlignedVec::<16>::with_capacity(ARCHIVE_HEADER_LEN + payload.len());
+        old_archive.extend_from_slice(&ARCHIVE_MAGIC);
+        old_archive.extend_from_slice(&[0_u8; 8]);
+        old_archive.extend_from_slice(payload.as_slice());
+        assert!(matches!(Circuit::archive_view(&old_archive), Err(ArchiveError::UnsupportedVersion)));
     }
 }
