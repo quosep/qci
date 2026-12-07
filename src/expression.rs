@@ -1,4 +1,8 @@
 //! Typed symbolic expressions for QCI gate parameters.
+//!
+//! Expressions use a flat node arena rather than recursive boxes. This keeps
+//! the representation compact and makes the optional rkyv archive profile
+//! finite and predictable.
 
 use std::collections::HashMap;
 use thiserror::Error;
@@ -12,15 +16,22 @@ pub enum ExpressionType {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "archive", derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize))]
-pub enum ParameterExpression {
+enum ExpressionNode {
     Literal { value: f64, value_type: ExpressionType },
     Variable { name: String, value_type: ExpressionType },
     Pi,
-    Negate(Box<ParameterExpression>),
-    Add(Box<ParameterExpression>, Box<ParameterExpression>),
-    Subtract(Box<ParameterExpression>, Box<ParameterExpression>),
-    Multiply(Box<ParameterExpression>, Box<ParameterExpression>),
-    Divide(Box<ParameterExpression>, Box<ParameterExpression>),
+    Negate { operand: u32 },
+    Add { left: u32, right: u32 },
+    Subtract { left: u32, right: u32 },
+    Multiply { left: u32, right: u32 },
+    Divide { left: u32, right: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "archive", derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize))]
+pub struct ParameterExpression {
+    nodes: Vec<ExpressionNode>,
+    root: u32,
 }
 
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -43,11 +54,17 @@ pub enum ExpressionError {
     DivisionByZero,
     #[error("expression result is not finite")]
     NonFiniteResult,
+    #[error("expression node reference is out of range")]
+    InvalidNodeReference,
 }
 
 impl ParameterExpression {
+    fn leaf(node: ExpressionNode) -> Self {
+        Self { nodes: vec![node], root: 0 }
+    }
+
     pub fn literal(value: f64, value_type: ExpressionType) -> Self {
-        Self::Literal { value, value_type }
+        Self::leaf(ExpressionNode::Literal { value, value_type })
     }
 
     pub fn scalar(value: f64) -> Self {
@@ -59,62 +76,82 @@ impl ParameterExpression {
     }
 
     pub fn variable(name: impl Into<String>, value_type: ExpressionType) -> Self {
-        Self::Variable { name: name.into(), value_type }
+        Self::leaf(ExpressionNode::Variable { name: name.into(), value_type })
     }
 
     pub fn pi() -> Self {
-        Self::Pi
+        Self::leaf(ExpressionNode::Pi)
     }
 
     pub fn negate(value: Self) -> Self {
-        Self::Negate(Box::new(value))
+        let mut nodes = value.nodes;
+        let operand = value.root;
+        nodes.push(ExpressionNode::Negate { operand });
+        let root = (nodes.len() - 1) as u32;
+        Self { nodes, root }
+    }
+
+    fn binary(left: Self, right: Self, build: impl FnOnce(u32, u32) -> ExpressionNode) -> Self {
+        let mut nodes = left.nodes;
+        let left_root = left.root;
+        let offset = nodes.len() as u32;
+        nodes.extend(right.nodes);
+        let right_root = offset + right.root;
+        nodes.push(build(left_root, right_root));
+        let root = (nodes.len() - 1) as u32;
+        Self { nodes, root }
     }
 
     pub fn add(left: Self, right: Self) -> Self {
-        Self::Add(Box::new(left), Box::new(right))
+        Self::binary(left, right, |left, right| ExpressionNode::Add { left, right })
     }
 
     pub fn subtract(left: Self, right: Self) -> Self {
-        Self::Subtract(Box::new(left), Box::new(right))
+        Self::binary(left, right, |left, right| ExpressionNode::Subtract { left, right })
     }
 
     pub fn multiply(left: Self, right: Self) -> Self {
-        Self::Multiply(Box::new(left), Box::new(right))
+        Self::binary(left, right, |left, right| ExpressionNode::Multiply { left, right })
     }
 
     pub fn divide(left: Self, right: Self) -> Self {
-        Self::Divide(Box::new(left), Box::new(right))
+        Self::binary(left, right, |left, right| ExpressionNode::Divide { left, right })
     }
 
     pub fn expression_type(&self) -> Result<ExpressionType, ExpressionError> {
-        match self {
-            Self::Literal { value, value_type } => {
+        self.infer(self.root)
+    }
+
+    fn infer(&self, index: u32) -> Result<ExpressionType, ExpressionError> {
+        let node = self.nodes.get(index as usize).ok_or(ExpressionError::InvalidNodeReference)?;
+        match node {
+            ExpressionNode::Literal { value, value_type } => {
                 if !value.is_finite() { return Err(ExpressionError::NonFiniteLiteral); }
                 Ok(*value_type)
             }
-            Self::Variable { name, value_type } => {
+            ExpressionNode::Variable { name, value_type } => {
                 if name.trim().is_empty() { return Err(ExpressionError::EmptySymbol); }
                 Ok(*value_type)
             }
-            Self::Pi => Ok(ExpressionType::AngleF64Rad),
-            Self::Negate(value) => value.expression_type(),
-            Self::Add(left, right) | Self::Subtract(left, right) => {
-                let left = left.expression_type()?;
-                let right = right.expression_type()?;
+            ExpressionNode::Pi => Ok(ExpressionType::AngleF64Rad),
+            ExpressionNode::Negate { operand } => self.infer(*operand),
+            ExpressionNode::Add { left, right } | ExpressionNode::Subtract { left, right } => {
+                let left = self.infer(*left)?;
+                let right = self.infer(*right)?;
                 if left != right { return Err(ExpressionError::TypeMismatch { left, right }); }
                 Ok(left)
             }
-            Self::Multiply(left, right) => {
-                let left = left.expression_type()?;
-                let right = right.expression_type()?;
+            ExpressionNode::Multiply { left, right } => {
+                let left = self.infer(*left)?;
+                let right = self.infer(*right)?;
                 match (left, right) {
                     (ExpressionType::ScalarF64, ty) | (ty, ExpressionType::ScalarF64) => Ok(ty),
                     _ => Err(ExpressionError::InvalidMultiplication),
                 }
             }
-            Self::Divide(left, right) => {
-                let left = left.expression_type()?;
-                let right = right.expression_type()?;
+            ExpressionNode::Divide { left, right } => {
+                let left = self.infer(*left)?;
+                let right = self.infer(*right)?;
                 if right != ExpressionType::ScalarF64 {
                     return Err(ExpressionError::InvalidDivision);
                 }
@@ -124,22 +161,27 @@ impl ParameterExpression {
     }
 
     pub fn evaluate(&self, bindings: &HashMap<String, f64>) -> Result<f64, ExpressionError> {
-        let value = match self {
-            Self::Literal { value, .. } => *value,
-            Self::Variable { name, .. } => {
+        self.evaluate_node(self.root, bindings)
+    }
+
+    fn evaluate_node(&self, index: u32, bindings: &HashMap<String, f64>) -> Result<f64, ExpressionError> {
+        let node = self.nodes.get(index as usize).ok_or(ExpressionError::InvalidNodeReference)?;
+        let value = match node {
+            ExpressionNode::Literal { value, .. } => *value,
+            ExpressionNode::Variable { name, .. } => {
                 let value = *bindings.get(name).ok_or_else(|| ExpressionError::MissingBinding(name.clone()))?;
                 if !value.is_finite() { return Err(ExpressionError::NonFiniteBinding(name.clone())); }
                 value
             }
-            Self::Pi => std::f64::consts::PI,
-            Self::Negate(value) => -value.evaluate(bindings)?,
-            Self::Add(left, right) => left.evaluate(bindings)? + right.evaluate(bindings)?,
-            Self::Subtract(left, right) => left.evaluate(bindings)? - right.evaluate(bindings)?,
-            Self::Multiply(left, right) => left.evaluate(bindings)? * right.evaluate(bindings)?,
-            Self::Divide(left, right) => {
-                let denominator = right.evaluate(bindings)?;
+            ExpressionNode::Pi => std::f64::consts::PI,
+            ExpressionNode::Negate { operand } => -self.evaluate_node(*operand, bindings)?,
+            ExpressionNode::Add { left, right } => self.evaluate_node(*left, bindings)? + self.evaluate_node(*right, bindings)?,
+            ExpressionNode::Subtract { left, right } => self.evaluate_node(*left, bindings)? - self.evaluate_node(*right, bindings)?,
+            ExpressionNode::Multiply { left, right } => self.evaluate_node(*left, bindings)? * self.evaluate_node(*right, bindings)?,
+            ExpressionNode::Divide { left, right } => {
+                let denominator = self.evaluate_node(*right, bindings)?;
                 if denominator == 0.0 { return Err(ExpressionError::DivisionByZero); }
-                left.evaluate(bindings)? / denominator
+                self.evaluate_node(*left, bindings)? / denominator
             }
         };
         if !value.is_finite() { return Err(ExpressionError::NonFiniteResult); }
