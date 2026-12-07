@@ -4,12 +4,12 @@ use thiserror::Error;
 mod expression;
 pub use expression::{ExpressionError, ExpressionType, ParameterExpression};
 
-pub const IR_VERSION: &str = "1.1";
+pub const QCI_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "archive", derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize))]
 pub struct Circuit {
-    pub ir_version: String,
+    pub qci_version: String,
     pub num_qubits: u32,
     
     pub num_clbits: u32,
@@ -22,7 +22,7 @@ pub struct Circuit {
 
 impl Circuit {
     pub fn new(num_qubits: u32) -> Self {
-        Self { ir_version: IR_VERSION.into(), num_qubits, num_clbits: 0,
+        Self { qci_version: QCI_VERSION.into(), num_qubits, num_clbits: 0,
             required_features: vec![], optional_features: vec![], operations: vec![] }
     }
 
@@ -52,8 +52,8 @@ impl Circuit {
     }
 
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.ir_version != IR_VERSION {
-            return Err(ValidationError::InvalidVersion(self.ir_version.clone()));
+        if self.qci_version != QCI_VERSION {
+            return Err(ValidationError::UnsupportedVersion(self.qci_version.clone()));
         }
         let has_symbolic_parameters = self.operations.iter().any(|operation| match operation {
             Operation::Gate(gate) => gate.parameter_values.iter().any(|value| matches!(value, ParameterValue::Expression(_))),
@@ -316,7 +316,7 @@ pub enum ParameterBindingError {
 #[derive(Debug, Error, Clone, PartialEq)]
 pub enum ValidationError {
     #[error("unsupported IR version: {0}")]
-    InvalidVersion(String),
+    UnsupportedVersion(String),
     #[error("operation {operation}: qubit {qubit} outside 0..{count}")]
     QubitOutOfRange { operation: usize, qubit: u32, count: u32 },
     #[error("operation {operation}: classical bit {bit} outside 0..{count}")]
@@ -341,17 +341,11 @@ pub enum ValidationError {
     DuplicateOperationId(String),
 }
 
-/// QCI rkyv archive profile version 2.
-///
-/// The 16-byte header is followed by an aligned rkyv payload. This profile is
-/// intended only for compatible Rust process boundaries, never in-process calls.
+/// QCI archives carry the owning QCI component SemVer in the archived Circuit.
+/// The 16-byte header contains only a stable type marker and reserved bytes;
+/// compatibility is checked against the archived QCI SemVer.
 #[cfg(feature = "archive")]
-pub const ARCHIVE_PROFILE_VERSION: u32 = 2;
-
-#[cfg(feature = "archive")]
-const ARCHIVE_MAGIC: [u8; 8] = *b"QCIARCH2";
-#[cfg(feature = "archive")]
-const ARCHIVE_PROFILE_TAG: [u8; 4] = *b"0002";
+const ARCHIVE_MAGIC: [u8; 8] = *b"QCIARCH\0";
 #[cfg(feature = "archive")]
 const ARCHIVE_HEADER_LEN: usize = 16;
 
@@ -364,7 +358,7 @@ pub enum ArchiveError {
     #[error("invalid QCI archive: {0}")]
     InvalidArchive(String),
     #[error("unsupported QCI archive profile")]
-    UnsupportedProfile,
+    UnsupportedVersion,
     #[error("invalid circuit in QCI archive: {0}")]
     InvalidCircuit(#[from] ValidationError),
     #[error("failed to materialize QCI archive: {0}")]
@@ -388,9 +382,9 @@ impl<'a> CircuitArchiveView<'a> {
         self.archive
     }
 
-    /// Returns the archive profile version.
-    pub fn profile_version(&self) -> u32 {
-        ARCHIVE_PROFILE_VERSION
+    /// Returns the QCI component SemVer embedded in the archived circuit.
+    pub fn qci_version(&self) -> &str {
+        self.archive.qci_version.as_str()
     }
 }
 
@@ -409,8 +403,7 @@ impl Circuit {
             ARCHIVE_HEADER_LEN + payload.len(),
         );
         bytes.extend_from_slice(&ARCHIVE_MAGIC);
-        bytes.extend_from_slice(&ARCHIVE_PROFILE_TAG);
-        bytes.extend_from_slice(&[0_u8; 4]);
+        bytes.extend_from_slice(&[0_u8; 8]);
         bytes.extend_from_slice(payload.as_slice());
         Ok(bytes)
     }
@@ -426,10 +419,7 @@ impl Circuit {
         if bytes[..8] != ARCHIVE_MAGIC {
             return Err(ArchiveError::InvalidArchive("bad archive magic".into()));
         }
-        if bytes[8..12] != ARCHIVE_PROFILE_TAG {
-            return Err(ArchiveError::UnsupportedProfile);
-        }
-        if bytes[12..ARCHIVE_HEADER_LEN] != [0_u8; 4] {
+        if bytes[8..ARCHIVE_HEADER_LEN] != [0_u8; 8] {
             return Err(ArchiveError::InvalidArchive("reserved header bytes must be zero".into()));
         }
 
@@ -437,6 +427,9 @@ impl Circuit {
             &bytes[ARCHIVE_HEADER_LEN..],
         )
         .map_err(|error| ArchiveError::InvalidArchive(format!("{error:?}")))?;
+        if archive.qci_version.as_str() != QCI_VERSION {
+            return Err(ArchiveError::UnsupportedVersion);
+        }
         Ok(CircuitArchiveView { archive })
     }
 
@@ -666,7 +659,7 @@ mod tests {
 
         let bytes = circuit.to_archive().unwrap();
         let view = Circuit::archive_view(&bytes).unwrap();
-        assert_eq!(view.profile_version(), ARCHIVE_PROFILE_VERSION);
+        assert_eq!(view.qci_version(), QCI_VERSION);
         assert_eq!(view.circuit().operations.len(), 4);
         let decoded = Circuit::from_archive(&bytes).unwrap();
         assert_eq!(decoded, circuit);
@@ -705,6 +698,6 @@ mod tests {
         assert!(matches!(invalid.to_archive(), Err(ArchiveError::InvalidCircuit(_))));
         let mut bytes = Circuit::new(1).to_archive().unwrap();
         bytes[8..12].copy_from_slice(b"9999");
-        assert!(matches!(Circuit::archive_view(&bytes), Err(ArchiveError::UnsupportedProfile)));
+        assert!(matches!(Circuit::archive_view(&bytes), Err(ArchiveError::UnsupportedVersion)));
     }
 }
