@@ -487,7 +487,7 @@ mod tests {
         circuit.required_features.push("parameters.symbolic".into());
         let mut rotation = GateOperation::new(Gate::Rz, vec![0]);
         rotation.parameter_values.push(ParameterValue::Expression(
-            ParameterExpression::add(
+            ParameterExpression::plus(
                 ParameterExpression::pi(),
                 ParameterExpression::variable("theta", ExpressionType::AngleF64Rad),
             ),
