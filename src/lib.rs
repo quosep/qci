@@ -480,6 +480,62 @@ mod tests {
         assert!(!controlled_h.is_clifford());
     }
 
+    #[test]
+    fn symbolic_rotation_parameters_validate_and_resolve() {
+        use std::collections::HashMap;
+        let mut circuit = Circuit::new(1);
+        circuit.required_features.push("parameters.symbolic".into());
+        let mut rotation = GateOperation::new(Gate::Rz, vec![0]);
+        rotation.parameter_values.push(ParameterValue::Expression(
+            ParameterExpression::add(
+                ParameterExpression::pi(),
+                ParameterExpression::variable("theta", ExpressionType::AngleF64Rad),
+            ),
+        ));
+        circuit.operations.push(Operation::Gate(rotation.clone()));
+        assert!(circuit.validate().is_ok());
+        let bindings = HashMap::from([("theta".to_owned(), 0.25)]);
+        let resolved = rotation.resolve_parameters(&bindings).unwrap();
+        assert!((resolved[0].value - (std::f64::consts::PI + 0.25)).abs() < 1.0e-12);
+        assert!(!rotation.is_clifford());
+    }
+
+    #[test]
+    fn symbolic_parameters_require_feature_and_valid_angle_type() {
+        let mut missing_feature = Circuit::new(1);
+        let mut rotation = GateOperation::new(Gate::Rx, vec![0]);
+        rotation.parameter_values.push(ParameterValue::Expression(
+            ParameterExpression::variable("theta", ExpressionType::AngleF64Rad),
+        ));
+        missing_feature.operations.push(Operation::Gate(rotation.clone()));
+        assert!(matches!(
+            missing_feature.validate(),
+            Err(ValidationError::MissingRequiredFeature { feature, .. }) if feature == "parameters.symbolic"
+        ));
+
+        let mut wrong_type = Circuit::new(1);
+        wrong_type.required_features.push("parameters.symbolic".into());
+        rotation.parameter_values[0] = ParameterValue::Expression(ParameterExpression::scalar(1.0));
+        wrong_type.operations.push(Operation::Gate(rotation));
+        assert!(matches!(
+            wrong_type.validate(),
+            Err(ValidationError::InvalidParameterExpression { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_mixed_legacy_and_canonical_parameter_fields() {
+        let mut circuit = Circuit::new(1);
+        let mut rotation = GateOperation::new(Gate::Rz, vec![0]);
+        rotation.params.push(Parameter::angle_radians(0.5));
+        rotation.parameter_values.push(ParameterValue::Numeric(Parameter::angle_radians(0.5)));
+        circuit.operations.push(Operation::Gate(rotation));
+        assert!(matches!(
+            circuit.validate(),
+            Err(ValidationError::MixedParameterRepresentations { .. })
+        ));
+    }
+
     #[cfg(feature = "archive")]
     #[test]
     fn archive_round_trip_preserves_qci_semantics() {
