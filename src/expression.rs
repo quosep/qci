@@ -102,7 +102,7 @@ impl ParameterExpression {
         Self { nodes, root }
     }
 
-    pub fn add(left: Self, right: Self) -> Self {
+    pub fn plus(left: Self, right: Self) -> Self {
         Self::binary(left, right, |left, right| ExpressionNode::Add { left, right })
     }
 
@@ -197,7 +197,7 @@ mod tests {
     fn evaluates_typed_angle_expressions() {
         let theta = ParameterExpression::variable("theta", ExpressionType::AngleF64Rad);
         let scale = ParameterExpression::scalar(2.0);
-        let expression = ParameterExpression::add(
+        let expression = ParameterExpression::plus(
             ParameterExpression::pi(),
             ParameterExpression::multiply(theta, scale),
         );
@@ -211,7 +211,7 @@ mod tests {
         let angle = ParameterExpression::angle_radians(1.0);
         let scalar = ParameterExpression::scalar(2.0);
         assert!(matches!(
-            ParameterExpression::add(angle.clone(), scalar.clone()).expression_type(),
+            ParameterExpression::plus(angle.clone(), scalar.clone()).expression_type(),
             Err(ExpressionError::TypeMismatch { .. })
         ));
         assert!(matches!(
