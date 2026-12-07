@@ -119,7 +119,28 @@ impl ParameterExpression {
     }
 
     pub fn expression_type(&self) -> Result<ExpressionType, ExpressionError> {
+        self.validate_structure()?;
         self.infer(self.root)
+    }
+
+    fn validate_structure(&self) -> Result<(), ExpressionError> {
+        if self.nodes.is_empty() || self.root as usize >= self.nodes.len() || self.root as usize != self.nodes.len() - 1 {
+            return Err(ExpressionError::InvalidNodeReference);
+        }
+        for (index, node) in self.nodes.iter().enumerate() {
+            let valid = match node {
+                ExpressionNode::Negate { operand } => (*operand as usize) < index,
+                ExpressionNode::Add { left, right }
+                | ExpressionNode::Subtract { left, right }
+                | ExpressionNode::Multiply { left, right }
+                | ExpressionNode::Divide { left, right } => {
+                    (*left as usize) < index && (*right as usize) < index
+                }
+                ExpressionNode::Literal { .. } | ExpressionNode::Variable { .. } | ExpressionNode::Pi => true,
+            };
+            if !valid { return Err(ExpressionError::InvalidNodeReference); }
+        }
+        Ok(())
     }
 
     fn infer(&self, index: u32) -> Result<ExpressionType, ExpressionError> {
@@ -161,6 +182,7 @@ impl ParameterExpression {
     }
 
     pub fn evaluate(&self, bindings: &HashMap<String, f64>) -> Result<f64, ExpressionError> {
+        self.expression_type()?;
         self.evaluate_node(self.root, bindings)
     }
 
