@@ -18,6 +18,36 @@ The Rust API is the in-process representation. Components in the same process pa
 
 The optional `archive` feature implements the pinned rkyv 0.8.18 archive profile v2 for compatible Rust process-boundary exchange. It provides validated zero-copy views and owned decoding. This feature is disabled by default. The QCI 1.1 Cap'n Proto schema is in `schemas/qci.capnp` and is compiled in CI. Generated Rust/BEAM bindings and cross-language conformance fixtures remain pending.
 
+Numeric-only callers may continue to populate the legacy `params` field. New producers SHOULD populate `parameter_values`; the two fields are mutually exclusive. A symbolic expression requires the `parameters.symbolic` required feature and every occurrence of a symbol name in one circuit must use the same declared type.
+
+Example:
+
+```rust
+use std::collections::HashMap;
+use quosep_qci::{
+    Circuit, ExpressionType, Gate, GateOperation, Operation, ParameterExpression,
+    ParameterValue,
+};
+
+let mut circuit = Circuit::new(1);
+circuit.required_features.push("parameters.symbolic".into());
+
+let mut rotation = GateOperation::new(Gate::Rz, vec![0]);
+rotation.parameter_values.push(ParameterValue::Expression(
+    ParameterExpression::plus(
+        ParameterExpression::pi(),
+        ParameterExpression::variable("theta", ExpressionType::AngleF64Rad),
+    ),
+));
+circuit.operations.push(Operation::Gate(rotation.clone()));
+circuit.validate()?;
+
+let bindings = HashMap::from([("theta".to_owned(), 0.25)]);
+let resolved = rotation.resolve_parameters(&bindings)?;
+assert!((resolved[0].value - (std::f64::consts::PI + 0.25)).abs() < 1e-12);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 JSON serialization and compatibility are intentionally not provided.
 
 ## Conventions
