@@ -4,10 +4,10 @@ QCI is the canonical, language-neutral quantum circuit intermediate representati
 
 ## Responsibilities
 
-- Versioned circuit and operation types for schema 1.1.
+- Circuit and operation types identified by the QCI component SemVer.
 - Gate set: I, X, Y, Z, H, S, Sdg, T, Tdg, Rx, Ry, Rz, Cz, and Swap.
 - Ordered targets, positive and negative controls, typed numeric or symbolic parameters, and operation identifiers.
-- Structural validation of IR version, indices, arity, parameter counts and expression types, feature declarations, duplicate operands, and duplicate operation IDs.
+- Structural validation of QCI SemVer, indices, arity, parameter counts and expression types, feature declarations, duplicate operands, and duplicate operation IDs.
 - Conservative Clifford classification for fixed gates, parameterized quarter-turn rotations, and controlled Pauli operations.
 
 QCI does not execute circuits. State-vector reference execution, seeded trajectory execution, backend capability declarations, and backend preflight belong to QSim or to the relevant execution backend.
@@ -16,7 +16,7 @@ QCI does not execute circuits. State-vector reference execution, seeded trajecto
 
 The Rust API is the in-process representation. Components in the same process pass typed `Circuit` and `Operation` values, references, and owned buffers directly; they do not serialize the IR just to call another component.
 
-The optional `archive` feature implements the pinned rkyv 0.8.18 archive profile v2 for compatible Rust process-boundary exchange. It provides validated zero-copy views and owned decoding. This feature is disabled by default. The QCI 1.1 Cap'n Proto schema is in `schemas/qci.capnp` and is compiled in CI. Generated Rust/BEAM bindings and cross-language conformance fixtures remain pending.
+The optional `archive` feature implements the pinned rkyv 0.8.18 archive encoding governed by QCI SemVer for compatible Rust process-boundary exchange. It provides validated zero-copy views and owned decoding. This feature is disabled by default. The QCI Cap'n Proto schema is in `schemas/qci.capnp` and is compiled in CI. Generated Rust/BEAM bindings and cross-language conformance fixtures remain pending.
 
 Numeric-only callers may continue to populate the legacy `params` field. New producers SHOULD populate `parameter_values`; the two fields are mutually exclusive. A symbolic expression requires the `parameters.symbolic` required feature and every occurrence of a symbol name in one circuit must use the same declared type.
 
