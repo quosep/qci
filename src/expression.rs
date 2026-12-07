@@ -95,11 +95,24 @@ impl ParameterExpression {
         let mut nodes = left.nodes;
         let left_root = left.root;
         let offset = nodes.len() as u32;
-        nodes.extend(right.nodes);
+        nodes.extend(right.nodes.into_iter().map(|node| Self::shift_node(node, offset)));
         let right_root = offset + right.root;
         nodes.push(build(left_root, right_root));
         let root = (nodes.len() - 1) as u32;
         Self { nodes, root }
+    }
+
+    fn shift_node(node: ExpressionNode, offset: u32) -> ExpressionNode {
+        match node {
+            ExpressionNode::Literal { value, value_type } => ExpressionNode::Literal { value, value_type },
+            ExpressionNode::Variable { name, value_type } => ExpressionNode::Variable { name, value_type },
+            ExpressionNode::Pi => ExpressionNode::Pi,
+            ExpressionNode::Negate { operand } => ExpressionNode::Negate { operand: operand + offset },
+            ExpressionNode::Add { left, right } => ExpressionNode::Add { left: left + offset, right: right + offset },
+            ExpressionNode::Subtract { left, right } => ExpressionNode::Subtract { left: left + offset, right: right + offset },
+            ExpressionNode::Multiply { left, right } => ExpressionNode::Multiply { left: left + offset, right: right + offset },
+            ExpressionNode::Divide { left, right } => ExpressionNode::Divide { left: left + offset, right: right + offset },
+        }
     }
 
     pub fn plus(left: Self, right: Self) -> Self {
