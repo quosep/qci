@@ -1,6 +1,6 @@
 @0xd8b6f20a9c43e751;
 
-# QCI 1.0 Cap'n Proto interchange schema.
+# QCI 1.1 Cap'n Proto interchange schema.
 # This is an encoding of the normative QCI semantics, not a second IR.
 # Operation order is the order of entries in Circuit.operations.
 
@@ -29,6 +29,52 @@ struct GateOperation {
   targets @2 :List(UInt32);
   params @3 :List(Parameter);
   controls @4 :List(Control);
+  # Canonical numeric-or-symbolic parameters; mutually exclusive with legacy params.
+  parameterValues @5 :List(ParameterValue);
+}
+
+struct ParameterValue {
+  union {
+    numeric @0 :Parameter;
+    expression @1 :ParameterExpression;
+  }
+}
+
+struct ParameterExpression {
+  union {
+    literal @0 :TypedLiteral;
+    variable @1 :Variable;
+    pi @2 :Void;
+    negate @3 :UnaryExpression;
+    add @4 :BinaryExpression;
+    subtract @5 :BinaryExpression;
+    multiply @6 :BinaryExpression;
+    divide @7 :BinaryExpression;
+  }
+}
+
+struct TypedLiteral {
+  value @0 :Float64;
+  valueType @1 :ExpressionType;
+}
+
+struct Variable {
+  name @0 :Text;
+  valueType @1 :ExpressionType;
+}
+
+struct UnaryExpression {
+  operand @0 :ParameterExpression;
+}
+
+struct BinaryExpression {
+  left @0 :ParameterExpression;
+  right @1 :ParameterExpression;
+}
+
+enum ExpressionType {
+  scalarF64 @0;
+  angleF64Rad @1;
 }
 
 enum Gate {
