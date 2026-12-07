@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 use thiserror::Error;
 
-pub const IR_VERSION: &str = "1.0";
+mod expression;
+pub use expression::{ExpressionError, ExpressionType, ParameterExpression};
+
+pub const IR_VERSION: &str = "1.1";
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "archive", derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize))]
@@ -26,6 +29,13 @@ impl Circuit {
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self.ir_version != IR_VERSION {
             return Err(ValidationError::InvalidVersion(self.ir_version.clone()));
+        }
+        let has_symbolic_parameters = self.operations.iter().any(|operation| match operation {
+            Operation::Gate(gate) => gate.parameter_values.iter().any(|value| matches!(value, ParameterValue::Expression(_))),
+            _ => false,
+        });
+        if has_symbolic_parameters && !self.required_features.iter().any(|feature| feature == "parameters.symbolic") {
+            return Err(ValidationError::MissingRequiredFeature("parameters.symbolic".into()));
         }
         let mut ids = HashSet::new();
         for (index, op) in self.operations.iter().enumerate() {
@@ -86,7 +96,10 @@ pub struct GateOperation {
     pub gate: Gate,
     pub targets: Vec<u32>,
     
+    /// Legacy numeric-only parameter list. New producers should use `parameter_values`.
     pub params: Vec<Parameter>,
+    /// Canonical parameter list supporting both numeric and symbolic values.
+    pub parameter_values: Vec<ParameterValue>,
     
     pub controls: Vec<Control>,
     
@@ -95,7 +108,7 @@ pub struct GateOperation {
 
 impl GateOperation {
     pub fn new(gate: Gate, targets: Vec<u32>) -> Self {
-        Self { gate, targets, params: vec![], controls: vec![], op_id: None }
+        Self { gate, targets, params: vec![], parameter_values: vec![], controls: vec![], op_id: None }
     }
 
     /// Conservatively classifies this operation as Clifford.
@@ -107,7 +120,15 @@ impl GateOperation {
         if self.controls.is_empty() {
             return match self.gate {
                 Gate::Rx | Gate::Ry | Gate::Rz => {
-                    let Some(parameter) = self.params.first() else { return false };
+                    let parameter = if self.parameter_values.is_empty() {
+                        self.params.first().copied()
+                    } else {
+                        match self.parameter_values.first() {
+                            Some(ParameterValue::Numeric(parameter)) => Some(*parameter),
+                            _ => None,
+                        }
+                    };
+                    let Some(parameter) = parameter else { return false };
                     let quarter_turns = parameter.value / std::f64::consts::FRAC_PI_2;
                     (quarter_turns - quarter_turns.round()).abs()
                         <= 16.0 * f64::EPSILON * quarter_turns.abs().max(1.0)
@@ -122,11 +143,29 @@ impl GateOperation {
         if self.targets.len() != self.gate.arity() {
             return Err(ValidationError::InvalidGateArity { operation, gate: self.gate, expected: self.gate.arity(), actual: self.targets.len() });
         }
-        if self.params.len() != self.gate.parameter_count() {
-            return Err(ValidationError::InvalidParameterCount { operation, gate: self.gate, expected: self.gate.parameter_count(), actual: self.params.len() });
+        if !self.params.is_empty() && !self.parameter_values.is_empty() {
+            return Err(ValidationError::MixedParameterRepresentations { operation });
+        }
+        let parameter_count = if self.parameter_values.is_empty() { self.params.len() } else { self.parameter_values.len() };
+        if parameter_count != self.gate.parameter_count() {
+            return Err(ValidationError::InvalidParameterCount { operation, gate: self.gate, expected: self.gate.parameter_count(), actual: parameter_count });
         }
         if self.params.iter().any(|p| !p.value.is_finite() || p.parameter_type != ParameterType::AngleF64Rad) {
             return Err(ValidationError::NonFiniteParameter { operation, gate: self.gate });
+        }
+        for value in &self.parameter_values {
+            match value {
+                ParameterValue::Numeric(parameter) if !parameter.value.is_finite() || parameter.parameter_type != ParameterType::AngleF64Rad => {
+                    return Err(ValidationError::NonFiniteParameter { operation, gate: self.gate });
+                }
+                ParameterValue::Numeric(_) => {}
+                ParameterValue::Expression(expression) => {
+                    let expression_type = expression.expression_type().map_err(|error| ValidationError::InvalidParameterExpression { operation, message: error.to_string() })?;
+                    if expression_type != ExpressionType::AngleF64Rad {
+                        return Err(ValidationError::InvalidParameterExpression { operation, message: "gate parameter expression must have type angle.f64.rad".into() });
+                    }
+                }
+            }
         }
         let mut seen = HashSet::new();
         for &q in &self.targets {
@@ -185,6 +224,41 @@ impl Parameter {
     }
 }
 
+impl GateOperation {
+    /// Resolves the canonical parameter list to finite numeric radians.
+    pub fn resolve_parameters(
+        &self,
+        bindings: &std::collections::HashMap<String, f64>,
+    ) -> Result<Vec<Parameter>, ExpressionError> {
+        if self.parameter_values.is_empty() {
+            return Ok(self.params.clone());
+        }
+        self.parameter_values.iter().map(|value| match value {
+            ParameterValue::Numeric(parameter) => Ok(*parameter),
+            ParameterValue::Expression(expression) => {
+                if expression.expression_type()? != ExpressionType::AngleF64Rad {
+                    return Err(ExpressionError::TypeMismatch {
+                        left: expression.expression_type()?,
+                        right: ExpressionType::AngleF64Rad,
+                    });
+                }
+                Ok(Parameter::angle_radians(expression.evaluate(bindings)?))
+            }
+        }).collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "archive", derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize))]
+pub enum ParameterValue {
+    Numeric(Parameter),
+    Expression(ParameterExpression),
+}
+
+impl From<Parameter> for ParameterValue {
+    fn from(value: Parameter) -> Self { Self::Numeric(value) }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "archive", derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize))]
 pub enum ParameterType {
@@ -208,6 +282,12 @@ pub enum ValidationError {
     InvalidParameterCount { operation: usize, gate: Gate, expected: usize, actual: usize },
     #[error("operation {operation}: {gate:?} has a non-finite parameter")]
     NonFiniteParameter { operation: usize, gate: Gate },
+    #[error("operation {operation}: legacy and canonical parameter representations cannot both be populated")]
+    MixedParameterRepresentations { operation: usize },
+    #[error("operation {operation}: missing required feature {0}")]
+    MissingRequiredFeature(String),
+    #[error("operation {operation}: invalid parameter expression: {message}")]
+    InvalidParameterExpression { operation: usize, message: String },
     #[error("duplicate operation id: {0}")]
     DuplicateOperationId(String),
 }
@@ -217,12 +297,12 @@ pub enum ValidationError {
 /// The 16-byte header is followed by an aligned rkyv payload. This profile is
 /// intended only for compatible Rust process boundaries, never in-process calls.
 #[cfg(feature = "archive")]
-pub const ARCHIVE_PROFILE_VERSION: u32 = 1;
+pub const ARCHIVE_PROFILE_VERSION: u32 = 2;
 
 #[cfg(feature = "archive")]
-const ARCHIVE_MAGIC: [u8; 8] = *b"QCIARCH1";
+const ARCHIVE_MAGIC: [u8; 8] = *b"QCIARCH2";
 #[cfg(feature = "archive")]
-const ARCHIVE_PROFILE_TAG: [u8; 4] = *b"0001";
+const ARCHIVE_PROFILE_TAG: [u8; 4] = *b"0002";
 #[cfg(feature = "archive")]
 const ARCHIVE_HEADER_LEN: usize = 16;
 
