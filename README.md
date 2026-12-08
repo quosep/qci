@@ -55,6 +55,30 @@ Ok(())
 
 ## Classical control
 
+Control-flow bodies are stored in a flat circuit-owned block arena rather than recursively nested Rust values. This keeps the in-memory and rkyv representations finite while allowing nested branches through block references.
+
+```rust
+use quosep_qci::{ClassicalExpression, Gate, GateOperation, Operation};
+
+let mut circuit = Circuit::new(2);
+circuit.num_clbits = 1;
+circuit.required_features.push("dynamic.classical_if".into());
+
+let then_block = circuit.add_block(vec![
+    Operation::Gate(GateOperation::new(Gate::X, vec![1])),
+]);
+circuit.operations.push(Operation::IfElse {
+    condition: ClassicalExpression::bit(0),
+    then_block,
+    else_block: None,
+    op_id: Some("feed-forward".into()),
+});
+circuit.validate()?;
+```
+
+A branch block may itself contain IfElse operations that reference further blocks. Every block MUST be referenced exactly once from the circuit entry; cycles, shared blocks, invalid indices, and unreachable blocks are rejected. The validator limits nested IfElse depth to 64.
+
+
 Measurement writes its sampled result into the addressed classical bit. A later IfElse evaluates its boolean condition against the current classical register and executes exactly one branch. Conditions support bit reads, boolean literals, NOT, AND, OR, and XOR. Nested IfElse operations are supported up to a validation depth of 64.
 
 Circuits containing IfElse MUST declare the required feature `dynamic.classical_if`. Branches are validated in full, including both mutually exclusive arms. Operation IDs are unique across the entire circuit, including both branches. Execution backends must preflight the feature before execution.
