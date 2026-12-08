@@ -19,6 +19,7 @@ struct Operation {
     measure @1 :Measure;
     reset @2 :Reset;
     barrier @3 :Barrier;
+    ifElse @4 :IfElse;
   }
 }
 
@@ -124,4 +125,36 @@ struct Barrier {
   # An empty list retains QCI's all-declared-qubits barrier semantics.
   qubits @0 :List(UInt32);
   opId @1 :Text;
+}
+
+# Structured classical control. Branch bodies are ordinary ordered QCI operations.
+struct IfElse {
+  condition @0 :ClassicalExpression;
+  thenOperations @1 :List(Operation);
+  elseOperations @2 :List(Operation);
+  # Null means no operation ID; an empty string is a present, empty ID.
+  opId @3 :Text;
+}
+
+# Boolean expressions read the current classical register at execution time.
+# Nodes form a flat arena; operands refer only to earlier node indices.
+struct ClassicalExpression {
+  nodes @0 :List(ClassicalExpressionNode);
+  root @1 :UInt32;
+}
+
+struct ClassicalExpressionNode {
+  union {
+    literal @0 :Bool;
+    bit @1 :UInt32;
+    not @2 :UInt32;
+    and @3 :BinaryBooleanExpression;
+    or @4 :BinaryBooleanExpression;
+    xor @5 :BinaryBooleanExpression;
+  }
+}
+
+struct BinaryBooleanExpression {
+  left @0 :UInt32;
+  right @1 :UInt32;
 }
