@@ -892,6 +892,33 @@ mod tests {
 
     #[cfg(feature = "archive")]
     #[test]
+    fn archive_round_trip_preserves_nested_classical_control() {
+        let mut circuit = Circuit::new(2);
+        circuit.num_clbits = 3;
+        circuit.required_features.push("dynamic.classical_if".into());
+        circuit.operations.push(Operation::IfElse {
+            condition: ClassicalExpression::slice_equals(vec![0, 1], 2),
+            then_operations: vec![Operation::IfElse {
+                condition: ClassicalExpression::xor(
+                    ClassicalExpression::bit(1),
+                    ClassicalExpression::bit(2),
+                ),
+                then_operations: vec![Operation::Gate(GateOperation::new(Gate::X, vec![0]))],
+                else_operations: vec![],
+                op_id: Some("nested".into()),
+            }],
+            else_operations: vec![Operation::Reset { qubit: 1, op_id: None }],
+            op_id: Some("outer".into()),
+        });
+
+        let bytes = circuit.to_archive().unwrap();
+        let decoded = Circuit::from_archive(&bytes).unwrap();
+        assert_eq!(decoded, circuit);
+        assert!(decoded.validate().is_ok());
+    }
+
+    #[cfg(feature = "archive")]
+    #[test]
     fn archive_rejects_invalid_structure_and_component_version() {
         assert!(Circuit::archive_view(&[0_u8; 32]).is_err());
         let mut invalid = Circuit::new(1);
