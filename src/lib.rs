@@ -723,6 +723,61 @@ mod tests {
     }
 
     #[test]
+    fn operation_blocks_must_be_reachable_and_referenced_once() {
+        let mut unreachable = Circuit::new(1);
+        unreachable.blocks.push(OperationBlock::new(Vec::new()));
+        assert!(matches!(
+            unreachable.validate(),
+            Err(ValidationError::UnreferencedOperationBlock(0))
+        ));
+
+        let mut reused = Circuit::new(1);
+        reused.required_features.push("dynamic.classical_if".into());
+        let block = reused.add_block(Vec::new());
+        reused.operations.push(Operation::IfElse {
+            condition: ClassicalExpression::literal(true),
+            then_block: block,
+            else_block: Some(block),
+            op_id: None,
+        });
+        assert!(matches!(
+            reused.validate(),
+            Err(ValidationError::ReusedOperationBlock { block: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn symbolic_parameters_are_bound_inside_operation_blocks() {
+        let mut circuit = Circuit::new(1);
+        circuit.required_features.extend([
+            "parameters.symbolic".into(),
+            "dynamic.classical_if".into(),
+        ]);
+        let mut rotation = GateOperation::new(Gate::Rz, vec![0]);
+        rotation.parameter_values.push(ParameterValue::Expression(
+            ParameterExpression::variable("theta", ExpressionType::AngleF64Rad),
+        ));
+        let block = circuit.add_block(vec![Operation::Gate(rotation)]);
+        circuit.operations.push(Operation::IfElse {
+            condition: ClassicalExpression::literal(true),
+            then_block: block,
+            else_block: None,
+            op_id: None,
+        });
+
+        let bound = circuit
+            .bind_parameters(&HashMap::from([("theta".to_owned(), 0.5)]))
+            .unwrap();
+        assert!(!bound.required_features.iter().any(|feature| feature == "parameters.symbolic"));
+        let Operation::Gate(gate) = &bound.blocks[0].operations[0] else {
+            panic!("gate expected");
+        };
+        assert!(gate.parameter_values.is_empty());
+        assert_eq!(gate.params[0].value, 0.5);
+        assert!(bound.validate().is_ok());
+    }
+
+    #[test]
     fn operation_ids_are_unique_across_both_if_branches() {
         let mut first = GateOperation::new(Gate::X, vec![0]);
         first.op_id = Some("same".into());
