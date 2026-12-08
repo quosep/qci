@@ -59,7 +59,7 @@ impl ClassicalExpression {
     }
 
     /// Negates a boolean expression.
-    pub fn not(value: Self) -> Self {
+    pub fn logical_not(value: Self) -> Self {
         let mut nodes = value.nodes;
         let operand = value.root;
         nodes.push(ClassicalNode::Not { operand });
