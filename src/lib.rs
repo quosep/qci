@@ -77,22 +77,16 @@ impl Circuit {
             });
         }
 
-        let mut ids = HashSet::new();
-        let mut symbols = HashMap::<String, ExpressionType>::new();
-        let mut visited_blocks = vec![false; self.blocks.len()];
-        let mut operation_index = 0;
-        validate_operations(
-            &self.operations,
-            &self.blocks,
-            self.num_qubits,
-            self.num_clbits,
-            &mut ids,
-            &mut symbols,
-            &mut visited_blocks,
-            &mut operation_index,
-            0,
-        )?;
-        if let Some(block) = visited_blocks.iter().position(|visited| !visited) {
+        let mut context = ValidationContext {
+            num_qubits: self.num_qubits,
+            num_clbits: self.num_clbits,
+            ids: HashSet::new(),
+            symbols: HashMap::new(),
+            visited_blocks: vec![false; self.blocks.len()],
+            operation_index: 0,
+        };
+        validate_operations(&self.operations, &self.blocks, &mut context, 0)?;
+        if let Some(block) = context.visited_blocks.iter().position(|visited| !visited) {
             return Err(ValidationError::UnreferencedOperationBlock(block as u32));
         }
         Ok(())
@@ -140,20 +134,24 @@ fn bind_operation_parameters(
     Ok(())
 }
 
+struct ValidationContext {
+    num_qubits: u32,
+    num_clbits: u32,
+    ids: HashSet<String>,
+    symbols: HashMap<String, ExpressionType>,
+    visited_blocks: Vec<bool>,
+    operation_index: usize,
+}
+
 fn validate_operations(
     operations: &[Operation],
     blocks: &[OperationBlock],
-    num_qubits: u32,
-    num_clbits: u32,
-    ids: &mut HashSet<String>,
-    symbols: &mut HashMap<String, ExpressionType>,
-    visited_blocks: &mut [bool],
-    operation_index: &mut usize,
+    context: &mut ValidationContext,
     depth: usize,
 ) -> Result<(), ValidationError> {
     for operation in operations {
-        let index = *operation_index;
-        *operation_index += 1;
+        let index = context.operation_index;
+        context.operation_index += 1;
         if depth > MAX_CONTROL_FLOW_DEPTH {
             return Err(ValidationError::ControlFlowNestingTooDeep {
                 operation: index,
@@ -161,13 +159,13 @@ fn validate_operations(
             });
         }
         if let Some(id) = operation.op_id() {
-            if !ids.insert(id.to_owned()) {
+            if !context.ids.insert(id.to_owned()) {
                 return Err(ValidationError::DuplicateOperationId(id.into()));
             }
         }
         match operation {
             Operation::Gate(gate) => {
-                gate.validate(num_qubits, index)?;
+                gate.validate(context.num_qubits, index)?;
                 for value in &gate.parameter_values {
                     if let ParameterValue::Expression(expression) = value {
                         for (name, value_type) in expression.variable_types().map_err(|error| {
@@ -176,7 +174,9 @@ fn validate_operations(
                                 message: error.to_string(),
                             }
                         })? {
-                            if let Some(previous) = symbols.insert(name.clone(), value_type) {
+                            if let Some(previous) =
+                                context.symbols.insert(name.clone(), value_type)
+                            {
                                 if previous != value_type {
                                     return Err(ValidationError::ConflictingSymbolType {
                                         operation: index,
@@ -193,7 +193,7 @@ fn validate_operations(
             Operation::Barrier { qubits, .. } => {
                 let mut seen = HashSet::new();
                 for &qubit in qubits {
-                    check_qubit(qubit, num_qubits, index)?;
+                    check_qubit(qubit, context.num_qubits, index)?;
                     if !seen.insert(qubit) {
                         return Err(ValidationError::DuplicateOperand {
                             operation: index,
@@ -203,16 +203,18 @@ fn validate_operations(
                 }
             }
             Operation::Measure { qubit, target, .. } => {
-                check_qubit(*qubit, num_qubits, index)?;
-                if *target >= num_clbits {
+                check_qubit(*qubit, context.num_qubits, index)?;
+                if *target >= context.num_clbits {
                     return Err(ValidationError::ClassicalBitOutOfRange {
                         operation: index,
                         bit: *target,
-                        count: num_clbits,
+                        count: context.num_clbits,
                     });
                 }
             }
-            Operation::Reset { qubit, .. } => check_qubit(*qubit, num_qubits, index)?,
+            Operation::Reset { qubit, .. } => {
+                check_qubit(*qubit, context.num_qubits, index)?
+            }
             Operation::IfElse {
                 condition,
                 then_block,
@@ -225,11 +227,11 @@ fn validate_operations(
                         message: error.to_string(),
                     }
                 })? {
-                    if bit >= num_clbits {
+                    if bit >= context.num_clbits {
                         return Err(ValidationError::ClassicalBitOutOfRange {
                             operation: index,
                             bit,
-                            count: num_clbits,
+                            count: context.num_clbits,
                         });
                     }
                 }
@@ -242,22 +244,17 @@ fn validate_operations(
                             count: blocks.len(),
                         });
                     }
-                    if visited_blocks[block_index] {
+                    if context.visited_blocks[block_index] {
                         return Err(ValidationError::ReusedOperationBlock {
                             operation: index,
                             block: *block_id,
                         });
                     }
-                    visited_blocks[block_index] = true;
+                    context.visited_blocks[block_index] = true;
                     validate_operations(
                         &blocks[block_index].operations,
                         blocks,
-                        num_qubits,
-                        num_clbits,
-                        ids,
-                        symbols,
-                        visited_blocks,
-                        operation_index,
+                        context,
                         depth + 1,
                     )?;
                 }
@@ -690,7 +687,7 @@ mod tests {
         circuit.operations.push(Operation::IfElse {
             condition: ClassicalExpression::and(
                 ClassicalExpression::bit(0),
-                ClassicalExpression::not(ClassicalExpression::bit(1)),
+                ClassicalExpression::logical_not(ClassicalExpression::bit(1)),
             ),
             then_block,
             else_block: Some(else_block),
