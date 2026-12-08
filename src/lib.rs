@@ -267,6 +267,28 @@ fn validate_operations(
     Ok(())
 }
 
+/// A flat block of operations referenced by an IfElse operation.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "archive", derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize))]
+pub struct OperationBlock {
+    pub operations: Vec<Operation>,
+}
+
+impl OperationBlock {
+    pub fn new(operations: Vec<Operation>) -> Self {
+        Self { operations }
+    }
+}
+
+impl Circuit {
+    /// Adds a branch block and returns its stable index within this circuit.
+    pub fn add_block(&mut self, operations: Vec<Operation>) -> u32 {
+        let index = self.blocks.len() as u32;
+        self.blocks.push(OperationBlock::new(operations));
+        index
+    }
+}
+
 impl Operation {
     pub fn op_id(&self) -> Option<&str> {
         match self {
