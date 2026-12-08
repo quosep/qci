@@ -58,7 +58,7 @@ Ok(())
 Control-flow bodies are stored in a flat circuit-owned block arena rather than recursively nested Rust values. This keeps the in-memory and rkyv representations finite while allowing nested branches through block references.
 
 ```rust
-use quosep_qci::{ClassicalExpression, Gate, GateOperation, Operation};
+use quosep_qci::{ClassicalExpression, Circuit, Gate, GateOperation, Operation};
 
 let mut circuit = Circuit::new(2);
 circuit.num_clbits = 1;
