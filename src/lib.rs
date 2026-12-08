@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
+mod classical;
 mod expression;
+pub use classical::{ClassicalExpression, ClassicalExpressionError};
 pub use expression::{ExpressionError, ExpressionType, ParameterExpression};
 
 pub const QCI_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -36,14 +38,7 @@ impl Circuit {
     ) -> Result<Self, ParameterBindingError> {
         self.validate()?;
         let mut bound = self.clone();
-        for operation in &mut bound.operations {
-            if let Operation::Gate(gate) = operation {
-                if !gate.parameter_values.is_empty() {
-                    gate.params = gate.resolve_parameters(bindings)?;
-                    gate.parameter_values.clear();
-                }
-            }
-        }
+        bind_operation_parameters(&mut bound.operations, bindings)?;
         bound
             .required_features
             .retain(|feature| feature != "parameters.symbolic");
@@ -55,59 +50,35 @@ impl Circuit {
         if self.qci_version != QCI_VERSION {
             return Err(ValidationError::UnsupportedVersion(self.qci_version.clone()));
         }
-        let has_symbolic_parameters = self.operations.iter().any(|operation| match operation {
-            Operation::Gate(gate) => gate.parameter_values.iter().any(|value| matches!(value, ParameterValue::Expression(_))),
-            _ => false,
-        });
-        if has_symbolic_parameters && !self.required_features.iter().any(|feature| feature == "parameters.symbolic") {
-            return Err(ValidationError::MissingRequiredFeature { operation: self.operations.iter().position(|operation| matches!(operation, Operation::Gate(gate) if gate.parameter_values.iter().any(|value| matches!(value, ParameterValue::Expression(_))))).unwrap_or(0), feature: "parameters.symbolic".into() });
+        if contains_symbolic_parameters(&self.operations)
+            && !self.required_features.iter().any(|feature| feature == "parameters.symbolic")
+        {
+            return Err(ValidationError::MissingRequiredFeature {
+                operation: 0,
+                feature: "parameters.symbolic".into(),
+            });
         }
+        if contains_classical_if(&self.operations)
+            && !self.required_features.iter().any(|feature| feature == "dynamic.classical_if")
+        {
+            return Err(ValidationError::MissingRequiredFeature {
+                operation: 0,
+                feature: "dynamic.classical_if".into(),
+            });
+        }
+
         let mut ids = HashSet::new();
         let mut symbols = HashMap::<String, ExpressionType>::new();
-        for (index, op) in self.operations.iter().enumerate() {
-            if let Some(id) = op.op_id() {
-                if !ids.insert(id) {
-                    return Err(ValidationError::DuplicateOperationId(id.into()));
-                }
-            }
-            match op {
-                Operation::Gate(gate) => {
-                    gate.validate(self.num_qubits, index)?;
-                    for value in &gate.parameter_values {
-                        if let ParameterValue::Expression(expression) = value {
-                            for (name, value_type) in expression.variable_types().map_err(|error| ValidationError::InvalidParameterExpression { operation: index, message: error.to_string() })? {
-                                if let Some(previous) = symbols.insert(name.clone(), value_type) {
-                                    if previous != value_type {
-                                        return Err(ValidationError::ConflictingSymbolType { operation: index, name, first: previous, second: value_type });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                Operation::Barrier { qubits, .. } => {
-                    let mut seen = HashSet::new();
-                    for &qubit in qubits {
-                        check_qubit(qubit, self.num_qubits, index)?;
-                        if !seen.insert(qubit) {
-                            return Err(ValidationError::DuplicateOperand { operation: index, qubit });
-                        }
-                    }
-                }
-                Operation::Measure { qubit, target, .. } => {
-                    check_qubit(*qubit, self.num_qubits, index)?;
-                    if *target >= self.num_clbits {
-                        return Err(ValidationError::ClassicalBitOutOfRange {
-                            operation: index,
-                            bit: *target,
-                            count: self.num_clbits,
-                        });
-                    }
-                }
-                Operation::Reset { qubit, .. } => check_qubit(*qubit, self.num_qubits, index)?,
-            }
-        }
-        Ok(())
+        let mut operation_index = 0;
+        validate_operations(
+            &self.operations,
+            self.num_qubits,
+            self.num_clbits,
+            &mut ids,
+            &mut symbols,
+            &mut operation_index,
+            0,
+        )
     }
 }
 
@@ -118,13 +89,176 @@ pub enum Operation {
     Measure { qubit: u32, target: u32,  op_id: Option<String> },
     Reset { qubit: u32,  op_id: Option<String> },
     Barrier {  qubits: Vec<u32>,  op_id: Option<String> },
+    IfElse {
+        condition: ClassicalExpression,
+        then_operations: Vec<Operation>,
+        else_operations: Vec<Operation>,
+        op_id: Option<String>,
+    },
+}
+
+const MAX_CONTROL_FLOW_DEPTH: usize = 64;
+
+fn contains_symbolic_parameters(operations: &[Operation]) -> bool {
+    operations.iter().any(|operation| match operation {
+        Operation::Gate(gate) => gate.parameter_values.iter().any(
+            |value| matches!(value, ParameterValue::Expression(_)),
+        ),
+        Operation::IfElse { then_operations, else_operations, .. } => {
+            contains_symbolic_parameters(then_operations)
+                || contains_symbolic_parameters(else_operations)
+        }
+        _ => false,
+    })
+}
+
+fn contains_classical_if(operations: &[Operation]) -> bool {
+    operations.iter().any(|operation| match operation {
+        Operation::IfElse { .. } => true,
+        _ => false,
+    })
+}
+
+fn bind_operation_parameters(
+    operations: &mut [Operation],
+    bindings: &HashMap<String, f64>,
+) -> Result<(), ParameterBindingError> {
+    for operation in operations {
+        match operation {
+            Operation::Gate(gate) if !gate.parameter_values.is_empty() => {
+                gate.params = gate.resolve_parameters(bindings)?;
+                gate.parameter_values.clear();
+            }
+            Operation::IfElse { then_operations, else_operations, .. } => {
+                bind_operation_parameters(then_operations, bindings)?;
+                bind_operation_parameters(else_operations, bindings)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_operations(
+    operations: &[Operation],
+    num_qubits: u32,
+    num_clbits: u32,
+    ids: &mut HashSet<String>,
+    symbols: &mut HashMap<String, ExpressionType>,
+    operation_index: &mut usize,
+    depth: usize,
+) -> Result<(), ValidationError> {
+    for operation in operations {
+        let index = *operation_index;
+        *operation_index += 1;
+        if depth > MAX_CONTROL_FLOW_DEPTH {
+            return Err(ValidationError::ControlFlowNestingTooDeep {
+                operation: index,
+                maximum: MAX_CONTROL_FLOW_DEPTH,
+            });
+        }
+        if let Some(id) = operation.op_id() {
+            if !ids.insert(id.to_owned()) {
+                return Err(ValidationError::DuplicateOperationId(id.into()));
+            }
+        }
+        match operation {
+            Operation::Gate(gate) => {
+                gate.validate(num_qubits, index)?;
+                for value in &gate.parameter_values {
+                    if let ParameterValue::Expression(expression) = value {
+                        for (name, value_type) in expression.variable_types().map_err(|error| {
+                            ValidationError::InvalidParameterExpression {
+                                operation: index,
+                                message: error.to_string(),
+                            }
+                        })? {
+                            if let Some(previous) = symbols.insert(name.clone(), value_type) {
+                                if previous != value_type {
+                                    return Err(ValidationError::ConflictingSymbolType {
+                                        operation: index,
+                                        name,
+                                        first: previous,
+                                        second: value_type,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Operation::Barrier { qubits, .. } => {
+                let mut seen = HashSet::new();
+                for &qubit in qubits {
+                    check_qubit(qubit, num_qubits, index)?;
+                    if !seen.insert(qubit) {
+                        return Err(ValidationError::DuplicateOperand {
+                            operation: index,
+                            qubit,
+                        });
+                    }
+                }
+            }
+            Operation::Measure { qubit, target, .. } => {
+                check_qubit(*qubit, num_qubits, index)?;
+                if *target >= num_clbits {
+                    return Err(ValidationError::ClassicalBitOutOfRange {
+                        operation: index,
+                        bit: *target,
+                        count: num_clbits,
+                    });
+                }
+            }
+            Operation::Reset { qubit, .. } => check_qubit(*qubit, num_qubits, index)?,
+            Operation::IfElse {
+                condition,
+                then_operations,
+                else_operations,
+                ..
+            } => {
+                for bit in condition.referenced_bits().map_err(|error| {
+                    ValidationError::InvalidClassicalExpression {
+                        operation: index,
+                        message: error.to_string(),
+                    }
+                })? {
+                    if bit >= num_clbits {
+                        return Err(ValidationError::ClassicalBitOutOfRange {
+                            operation: index,
+                            bit,
+                            count: num_clbits,
+                        });
+                    }
+                }
+                validate_operations(
+                    then_operations,
+                    num_qubits,
+                    num_clbits,
+                    ids,
+                    symbols,
+                    operation_index,
+                    depth + 1,
+                )?;
+                validate_operations(
+                    else_operations,
+                    num_qubits,
+                    num_clbits,
+                    ids,
+                    symbols,
+                    operation_index,
+                    depth + 1,
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Operation {
     pub fn op_id(&self) -> Option<&str> {
         match self {
             Self::Gate(g) => g.op_id.as_deref(),
-            Self::Measure { op_id, .. } | Self::Reset { op_id, .. } | Self::Barrier { op_id, .. } => op_id.as_deref(),
+            Self::Measure { op_id, .. } | Self::Reset { op_id, .. } | Self::Barrier { op_id, .. } | Self::IfElse { op_id, .. } => op_id.as_deref(),
         }
     }
 }
@@ -339,6 +473,10 @@ pub enum ValidationError {
     ConflictingSymbolType { operation: usize, name: String, first: ExpressionType, second: ExpressionType },
     #[error("duplicate operation id: {0}")]
     DuplicateOperationId(String),
+    #[error("operation {operation}: invalid classical expression: {message}")]
+    InvalidClassicalExpression { operation: usize, message: String },
+    #[error("operation {operation}: control-flow nesting exceeds maximum depth {maximum}")]
+    ControlFlowNestingTooDeep { operation: usize, maximum: usize },
 }
 
 /// QCI archives carry the owning QCI component SemVer in the archived Circuit.
@@ -495,6 +633,69 @@ mod tests {
         let mut circuit = Circuit::new(1);
         circuit.required_features.push("dynamic.classical_if".into());
         assert!(circuit.validate().is_ok());
+    }
+
+    #[test]
+    fn validates_classical_if_else_and_nested_operations() {
+        let mut circuit = Circuit::new(1);
+        circuit.num_clbits = 2;
+        circuit.required_features.push("dynamic.classical_if".into());
+        circuit.operations.push(Operation::IfElse {
+            condition: ClassicalExpression::and(
+                ClassicalExpression::bit(0),
+                ClassicalExpression::not(ClassicalExpression::bit(1)),
+            ),
+            then_operations: vec![Operation::Gate(GateOperation::new(Gate::X, vec![0]))],
+            else_operations: vec![Operation::Reset { qubit: 0, op_id: None }],
+            op_id: Some("branch".into()),
+        });
+        assert!(circuit.validate().is_ok());
+    }
+
+    #[test]
+    fn classical_if_requires_feature_and_valid_classical_bits() {
+        let branch = Operation::IfElse {
+            condition: ClassicalExpression::bit(0),
+            then_operations: vec![],
+            else_operations: vec![],
+            op_id: None,
+        };
+        let mut missing_feature = Circuit::new(1);
+        missing_feature.num_clbits = 1;
+        missing_feature.operations.push(branch.clone());
+        assert!(matches!(
+            missing_feature.validate(),
+            Err(ValidationError::MissingRequiredFeature { feature, .. })
+                if feature == "dynamic.classical_if"
+        ));
+
+        let mut invalid_bit = Circuit::new(1);
+        invalid_bit.required_features.push("dynamic.classical_if".into());
+        invalid_bit.operations.push(branch);
+        assert!(matches!(
+            invalid_bit.validate(),
+            Err(ValidationError::ClassicalBitOutOfRange { bit: 0, count: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn operation_ids_are_unique_across_both_if_branches() {
+        let mut first = GateOperation::new(Gate::X, vec![0]);
+        first.op_id = Some("same".into());
+        let mut second = GateOperation::new(Gate::H, vec![0]);
+        second.op_id = Some("same".into());
+        let mut circuit = Circuit::new(1);
+        circuit.required_features.push("dynamic.classical_if".into());
+        circuit.operations.push(Operation::IfElse {
+            condition: ClassicalExpression::literal(true),
+            then_operations: vec![Operation::Gate(first)],
+            else_operations: vec![Operation::Gate(second)],
+            op_id: None,
+        });
+        assert!(matches!(
+            circuit.validate(),
+            Err(ValidationError::DuplicateOperationId(id)) if id == "same"
+        ));
     }
 
     #[test]
