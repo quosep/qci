@@ -20,12 +20,14 @@ pub struct Circuit {
     
     pub optional_features: Vec<String>,
     pub operations: Vec<Operation>,
+    /// Flat operation-block arena referenced by structured control-flow operations.
+    pub blocks: Vec<OperationBlock>,
 }
 
 impl Circuit {
     pub fn new(num_qubits: u32) -> Self {
         Self { qci_version: QCI_VERSION.into(), num_qubits, num_clbits: 0,
-            required_features: vec![], optional_features: vec![], operations: vec![] }
+            required_features: vec![], optional_features: vec![], operations: vec![], blocks: vec![] }
     }
 
     /// Returns a numeric-only circuit with every symbolic gate parameter resolved.
@@ -39,6 +41,9 @@ impl Circuit {
         self.validate()?;
         let mut bound = self.clone();
         bind_operation_parameters(&mut bound.operations, bindings)?;
+        for block in &mut bound.blocks {
+            bind_operation_parameters(&mut block.operations, bindings)?;
+        }
         bound
             .required_features
             .retain(|feature| feature != "parameters.symbolic");
@@ -50,7 +55,12 @@ impl Circuit {
         if self.qci_version != QCI_VERSION {
             return Err(ValidationError::UnsupportedVersion(self.qci_version.clone()));
         }
-        if contains_symbolic_parameters(&self.operations)
+        let has_symbolic = all_operations_have_symbolic_parameters(&self.operations)
+            || self.blocks.iter().any(|block| all_operations_have_symbolic_parameters(&block.operations));
+        let has_classical_if = self.operations.iter().chain(
+            self.blocks.iter().flat_map(|block| block.operations.iter())
+        ).any(|operation| matches!(operation, Operation::IfElse { .. }));
+        if has_symbolic
             && !self.required_features.iter().any(|feature| feature == "parameters.symbolic")
         {
             return Err(ValidationError::MissingRequiredFeature {
@@ -58,7 +68,7 @@ impl Circuit {
                 feature: "parameters.symbolic".into(),
             });
         }
-        if contains_classical_if(&self.operations)
+        if has_classical_if
             && !self.required_features.iter().any(|feature| feature == "dynamic.classical_if")
         {
             return Err(ValidationError::MissingRequiredFeature {
@@ -69,16 +79,23 @@ impl Circuit {
 
         let mut ids = HashSet::new();
         let mut symbols = HashMap::<String, ExpressionType>::new();
+        let mut visited_blocks = vec![false; self.blocks.len()];
         let mut operation_index = 0;
         validate_operations(
             &self.operations,
+            &self.blocks,
             self.num_qubits,
             self.num_clbits,
             &mut ids,
             &mut symbols,
+            &mut visited_blocks,
             &mut operation_index,
             0,
-        )
+        )?;
+        if let Some(block) = visited_blocks.iter().position(|visited| !visited) {
+            return Err(ValidationError::UnreferencedOperationBlock(block as u32));
+        }
+        Ok(())
     }
 }
 
@@ -91,30 +108,19 @@ pub enum Operation {
     Barrier {  qubits: Vec<u32>,  op_id: Option<String> },
     IfElse {
         condition: ClassicalExpression,
-        then_operations: Vec<Operation>,
-        else_operations: Vec<Operation>,
+        then_block: u32,
+        else_block: Option<u32>,
         op_id: Option<String>,
     },
 }
 
 const MAX_CONTROL_FLOW_DEPTH: usize = 64;
 
-fn contains_symbolic_parameters(operations: &[Operation]) -> bool {
+fn all_operations_have_symbolic_parameters(operations: &[Operation]) -> bool {
     operations.iter().any(|operation| match operation {
         Operation::Gate(gate) => gate.parameter_values.iter().any(
             |value| matches!(value, ParameterValue::Expression(_)),
         ),
-        Operation::IfElse { then_operations, else_operations, .. } => {
-            contains_symbolic_parameters(then_operations)
-                || contains_symbolic_parameters(else_operations)
-        }
-        _ => false,
-    })
-}
-
-fn contains_classical_if(operations: &[Operation]) -> bool {
-    operations.iter().any(|operation| match operation {
-        Operation::IfElse { .. } => true,
         _ => false,
     })
 }
@@ -124,16 +130,11 @@ fn bind_operation_parameters(
     bindings: &HashMap<String, f64>,
 ) -> Result<(), ParameterBindingError> {
     for operation in operations {
-        match operation {
-            Operation::Gate(gate) if !gate.parameter_values.is_empty() => {
+        if let Operation::Gate(gate) = operation {
+            if !gate.parameter_values.is_empty() {
                 gate.params = gate.resolve_parameters(bindings)?;
                 gate.parameter_values.clear();
             }
-            Operation::IfElse { then_operations, else_operations, .. } => {
-                bind_operation_parameters(then_operations, bindings)?;
-                bind_operation_parameters(else_operations, bindings)?;
-            }
-            _ => {}
         }
     }
     Ok(())
@@ -141,10 +142,12 @@ fn bind_operation_parameters(
 
 fn validate_operations(
     operations: &[Operation],
+    blocks: &[OperationBlock],
     num_qubits: u32,
     num_clbits: u32,
     ids: &mut HashSet<String>,
     symbols: &mut HashMap<String, ExpressionType>,
+    visited_blocks: &mut [bool],
     operation_index: &mut usize,
     depth: usize,
 ) -> Result<(), ValidationError> {
@@ -212,8 +215,8 @@ fn validate_operations(
             Operation::Reset { qubit, .. } => check_qubit(*qubit, num_qubits, index)?,
             Operation::IfElse {
                 condition,
-                then_operations,
-                else_operations,
+                then_block,
+                else_block,
                 ..
             } => {
                 for bit in condition.referenced_bits().map_err(|error| {
@@ -230,24 +233,34 @@ fn validate_operations(
                         });
                     }
                 }
-                validate_operations(
-                    then_operations,
-                    num_qubits,
-                    num_clbits,
-                    ids,
-                    symbols,
-                    operation_index,
-                    depth + 1,
-                )?;
-                validate_operations(
-                    else_operations,
-                    num_qubits,
-                    num_clbits,
-                    ids,
-                    symbols,
-                    operation_index,
-                    depth + 1,
-                )?;
+                for block_id in std::iter::once(then_block).chain(else_block.iter()) {
+                    let block_index = *block_id as usize;
+                    if block_index >= blocks.len() {
+                        return Err(ValidationError::InvalidOperationBlock {
+                            operation: index,
+                            block: *block_id,
+                            count: blocks.len(),
+                        });
+                    }
+                    if visited_blocks[block_index] {
+                        return Err(ValidationError::ReusedOperationBlock {
+                            operation: index,
+                            block: *block_id,
+                        });
+                    }
+                    visited_blocks[block_index] = true;
+                    validate_operations(
+                        &blocks[block_index].operations,
+                        blocks,
+                        num_qubits,
+                        num_clbits,
+                        ids,
+                        symbols,
+                        visited_blocks,
+                        operation_index,
+                        depth + 1,
+                    )?;
+                }
             }
         }
     }
@@ -477,6 +490,12 @@ pub enum ValidationError {
     InvalidClassicalExpression { operation: usize, message: String },
     #[error("operation {operation}: control-flow nesting exceeds maximum depth {maximum}")]
     ControlFlowNestingTooDeep { operation: usize, maximum: usize },
+    #[error("operation {operation}: block {block} is outside 0..{count}")]
+    InvalidOperationBlock { operation: usize, block: u32, count: usize },
+    #[error("operation {operation}: block {block} is referenced more than once")]
+    ReusedOperationBlock { operation: usize, block: u32 },
+    #[error("operation block {0} is not reachable from the circuit entry")]
+    UnreferencedOperationBlock(u32),
 }
 
 /// QCI archives carry the owning QCI component SemVer in the archived Circuit.
