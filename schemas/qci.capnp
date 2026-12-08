@@ -147,11 +147,17 @@ struct ClassicalExpressionNode {
   union {
     literal @0 :Bool;
     bit @1 :UInt32;
-    not @2 :UInt32;
-    and @3 :BinaryBooleanExpression;
-    or @4 :BinaryBooleanExpression;
-    xor @5 :BinaryBooleanExpression;
+    sliceEquals @2 :ClassicalSliceEquals;
+    logicalNot @3 :UInt32;
+    logicalAnd @4 :BinaryBooleanExpression;
+    logicalOr @5 :BinaryBooleanExpression;
+    logicalXor @6 :BinaryBooleanExpression;
   }
+}
+
+struct ClassicalSliceEquals {
+  bits @0 :List(UInt32);
+  value @1 :UInt64;
 }
 
 struct BinaryBooleanExpression {
