@@ -659,13 +659,19 @@ mod tests {
         let mut circuit = Circuit::new(1);
         circuit.num_clbits = 2;
         circuit.required_features.push("dynamic.classical_if".into());
+        let then_block = circuit.add_block(vec![
+            Operation::Gate(GateOperation::new(Gate::X, vec![0])),
+        ]);
+        let else_block = circuit.add_block(vec![
+            Operation::Reset { qubit: 0, op_id: None },
+        ]);
         circuit.operations.push(Operation::IfElse {
             condition: ClassicalExpression::and(
                 ClassicalExpression::bit(0),
                 ClassicalExpression::not(ClassicalExpression::bit(1)),
             ),
-            then_operations: vec![Operation::Gate(GateOperation::new(Gate::X, vec![0]))],
-            else_operations: vec![Operation::Reset { qubit: 0, op_id: None }],
+            then_block,
+            else_block: Some(else_block),
             op_id: Some("branch".into()),
         });
         assert!(circuit.validate().is_ok());
@@ -675,8 +681,8 @@ mod tests {
     fn classical_if_requires_feature_and_valid_classical_bits() {
         let branch = Operation::IfElse {
             condition: ClassicalExpression::bit(0),
-            then_operations: vec![],
-            else_operations: vec![],
+            then_block: 0,
+            else_block: None,
             op_id: None,
         };
         let mut missing_feature = Circuit::new(1);
@@ -705,10 +711,12 @@ mod tests {
         second.op_id = Some("same".into());
         let mut circuit = Circuit::new(1);
         circuit.required_features.push("dynamic.classical_if".into());
+        let then_block = circuit.add_block(vec![Operation::Gate(first)]);
+        let else_block = circuit.add_block(vec![Operation::Gate(second)]);
         circuit.operations.push(Operation::IfElse {
             condition: ClassicalExpression::literal(true),
-            then_operations: vec![Operation::Gate(first)],
-            else_operations: vec![Operation::Gate(second)],
+            then_block,
+            else_block: Some(else_block),
             op_id: None,
         });
         assert!(matches!(
@@ -915,18 +923,25 @@ mod tests {
         let mut circuit = Circuit::new(2);
         circuit.num_clbits = 3;
         circuit.required_features.push("dynamic.classical_if".into());
+        let inner_then = circuit.add_block(vec![
+            Operation::Gate(GateOperation::new(Gate::X, vec![0])),
+        ]);
+        let inner_block = circuit.add_block(vec![Operation::IfElse {
+            condition: ClassicalExpression::xor(
+                ClassicalExpression::bit(1),
+                ClassicalExpression::bit(2),
+            ),
+            then_block: inner_then,
+            else_block: None,
+            op_id: Some("nested".into()),
+        }]);
+        let outer_else = circuit.add_block(vec![
+            Operation::Reset { qubit: 1, op_id: None },
+        ]);
         circuit.operations.push(Operation::IfElse {
             condition: ClassicalExpression::slice_equals(vec![0, 1], 2),
-            then_operations: vec![Operation::IfElse {
-                condition: ClassicalExpression::xor(
-                    ClassicalExpression::bit(1),
-                    ClassicalExpression::bit(2),
-                ),
-                then_operations: vec![Operation::Gate(GateOperation::new(Gate::X, vec![0]))],
-                else_operations: vec![],
-                op_id: Some("nested".into()),
-            }],
-            else_operations: vec![Operation::Reset { qubit: 1, op_id: None }],
+            then_block: inner_block,
+            else_block: Some(outer_else),
             op_id: Some("outer".into()),
         });
 
