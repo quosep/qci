@@ -242,7 +242,7 @@ mod tests {
     fn evaluates_composed_boolean_expressions() {
         let expression = ClassicalExpression::and(
             ClassicalExpression::bit(0),
-            ClassicalExpression::not(ClassicalExpression::bit(1)),
+            ClassicalExpression::logical_not(ClassicalExpression::bit(1)),
         );
         assert!(expression.evaluate(&[true, false]).unwrap());
         assert!(!expression.evaluate(&[true, true]).unwrap());
