@@ -6,7 +6,7 @@ QCI is the canonical, language-neutral quantum circuit intermediate representati
 
 - Circuit and operation types identified by the QCI component SemVer.
 - Gate set: I, X, Y, Z, H, S, Sdg, T, Tdg, Rx, Ry, Rz, Cz, and Swap.
-- Ordered targets, positive and negative controls, typed numeric or symbolic parameters, and operation identifiers.
+- Ordered targets, positive and negative controls, typed numeric or symbolic parameters, measurement/reset, structured classical if/else, and operation identifiers.
 - Structural validation of QCI SemVer, indices, arity, parameter counts and expression types, feature declarations, duplicate operands, and duplicate operation IDs.
 - Conservative Clifford classification for fixed gates, parameterized quarter-turn rotations, and controlled Pauli operations.
 
@@ -52,6 +52,12 @@ assert!((bound_rotation.params[0].value - (std::f64::consts::PI + 0.25)).abs() <
 Ok(())
 }
 ```
+
+## Classical control
+
+Measurement writes its sampled result into the addressed classical bit. A later IfElse evaluates its boolean condition against the current classical register and executes exactly one branch. Conditions support bit reads, boolean literals, NOT, AND, OR, and XOR. Nested IfElse operations are supported up to a validation depth of 64.
+
+Circuits containing IfElse MUST declare the required feature `dynamic.classical_if`. Branches are validated in full, including both mutually exclusive arms. Operation IDs are unique across the entire circuit, including both branches. Execution backends must preflight the feature before execution.
 
 JSON serialization and compatibility are intentionally not provided.
 
