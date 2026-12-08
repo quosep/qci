@@ -9,6 +9,7 @@ use thiserror::Error;
 enum ClassicalNode {
     Literal(bool),
     Bit(u32),
+    SliceEquals { bits: Vec<u32>, value: u64 },
     Not { operand: u32 },
     And { left: u32, right: u32 },
     Or { left: u32, right: u32 },
@@ -28,6 +29,12 @@ pub enum ClassicalExpressionError {
     InvalidNodeReference,
     #[error("classical bit index {0} is outside the supplied register")]
     BitOutOfRange(u32),
+    #[error("classical bit slice must not be empty")]
+    EmptySlice,
+    #[error("classical bit slice contains duplicate bit {0}")]
+    DuplicateSliceBit(u32),
+    #[error("classical slice comparison value does not fit its width")]
+    SliceValueOutOfRange,
 }
 
 impl ClassicalExpression {
@@ -43,6 +50,12 @@ impl ClassicalExpression {
     /// Reads one classical-register bit.
     pub fn bit(index: u32) -> Self {
         Self::leaf(ClassicalNode::Bit(index))
+    }
+
+    /// Compares a little-endian classical bit slice with an unsigned value.
+    /// The first bit in the slice is the least-significant bit.
+    pub fn slice_equals(bits: Vec<u32>, value: u64) -> Self {
+        Self::leaf(ClassicalNode::SliceEquals { bits, value })
     }
 
     /// Negates a boolean expression.
@@ -78,6 +91,9 @@ impl ClassicalExpression {
         match node {
             ClassicalNode::Literal(value) => ClassicalNode::Literal(value),
             ClassicalNode::Bit(index) => ClassicalNode::Bit(index),
+            ClassicalNode::SliceEquals { bits, value } => {
+                ClassicalNode::SliceEquals { bits, value }
+            },
             ClassicalNode::Not { operand } => ClassicalNode::Not {
                 operand: operand + offset,
             },
@@ -126,6 +142,21 @@ impl ClassicalExpression {
                 | ClassicalNode::Xor { left, right } => {
                     (*left as usize) < index && (*right as usize) < index
                 }
+                ClassicalNode::SliceEquals { bits, value } => {
+                    if bits.is_empty() {
+                        return Err(ClassicalExpressionError::EmptySlice);
+                    }
+                    let mut seen = std::collections::HashSet::new();
+                    for bit in bits {
+                        if !seen.insert(*bit) {
+                            return Err(ClassicalExpressionError::DuplicateSliceBit(*bit));
+                        }
+                    }
+                    if bits.len() < 64 && (*value >> bits.len()) != 0 {
+                        return Err(ClassicalExpressionError::SliceValueOutOfRange);
+                    }
+                    true
+                }
                 ClassicalNode::Literal(_) | ClassicalNode::Bit(_) => true,
             };
             if !valid {
@@ -139,14 +170,15 @@ impl ClassicalExpression {
         &self,
     ) -> Result<Vec<u32>, ClassicalExpressionError> {
         self.validate_structure()?;
-        Ok(self
-            .nodes
-            .iter()
-            .filter_map(|node| match node {
-                ClassicalNode::Bit(index) => Some(*index),
-                _ => None,
-            })
-            .collect())
+        let mut referenced = Vec::new();
+        for node in &self.nodes {
+            match node {
+                ClassicalNode::Bit(index) => referenced.push(*index),
+                ClassicalNode::SliceEquals { bits, .. } => referenced.extend(bits.iter().copied()),
+                _ => {}
+            }
+        }
+        Ok(referenced)
     }
 
     /// Evaluates the expression against a classical register.
@@ -170,6 +202,19 @@ impl ClassicalExpression {
                 .get(*bit as usize)
                 .copied()
                 .ok_or(ClassicalExpressionError::BitOutOfRange(*bit)),
+            ClassicalNode::SliceEquals { bits, value } => {
+                for (offset, bit) in bits.iter().enumerate() {
+                    let actual = classical_bits
+                        .get(*bit as usize)
+                        .copied()
+                        .ok_or(ClassicalExpressionError::BitOutOfRange(*bit))?;
+                    let expected = offset < 64 && (value & (1_u64 << offset)) != 0;
+                    if actual != expected {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            },
             ClassicalNode::Not { operand } => {
                 Ok(!self.evaluate_node(*operand, classical_bits)?)
             }
@@ -214,6 +259,29 @@ mod tests {
         assert!(ClassicalExpression::xor(left, right)
             .evaluate(&[true, false])
             .unwrap());
+    }
+
+    #[test]
+    fn compares_little_endian_classical_slices() {
+        let expression = ClassicalExpression::slice_equals(vec![0, 1, 2], 5);
+        assert!(expression.evaluate(&[true, false, true]).unwrap());
+        assert!(!expression.evaluate(&[false, true, true]).unwrap());
+    }
+
+    #[test]
+    fn rejects_invalid_slice_definitions() {
+        assert_eq!(
+            ClassicalExpression::slice_equals(vec![], 0).evaluate(&[]),
+            Err(ClassicalExpressionError::EmptySlice)
+        );
+        assert_eq!(
+            ClassicalExpression::slice_equals(vec![0, 0], 0).evaluate(&[false]),
+            Err(ClassicalExpressionError::DuplicateSliceBit(0))
+        );
+        assert_eq!(
+            ClassicalExpression::slice_equals(vec![0, 1], 4).evaluate(&[false, false]),
+            Err(ClassicalExpressionError::SliceValueOutOfRange)
+        );
     }
 
     #[test]
