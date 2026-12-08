@@ -11,6 +11,7 @@ struct Circuit {
   requiredFeatures @3 :List(Text);
   optionalFeatures @4 :List(Text);
   operations @5 :List(Operation);
+  blocks @6 :List(OperationBlock);
 }
 
 struct Operation {
@@ -130,10 +131,15 @@ struct Barrier {
 # Structured classical control. Branch bodies are ordinary ordered QCI operations.
 struct IfElse {
   condition @0 :ClassicalExpression;
-  thenOperations @1 :List(Operation);
-  elseOperations @2 :List(Operation);
+  thenBlock @1 :UInt32;
+  hasElseBlock @2 :Bool;
+  elseBlock @3 :UInt32;
   # Null means no operation ID; an empty string is a present, empty ID.
-  opId @3 :Text;
+  opId @4 :Text;
+}
+
+struct OperationBlock {
+  operations @0 :List(Operation);
 }
 
 # Boolean expressions read the current classical register at execution time.
