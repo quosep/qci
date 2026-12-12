@@ -6,7 +6,7 @@ description = "Quosep Circuit Intermediate Representation"
 repository = "https://github.com/quosep/qci"
 license = "Apache-2.0"
 readme = "README.md"
-keywords = ["quantum", "circuit", "intermediate-representation", "qci"]
+keywords = ["quantum", "circuit", "representation", "qci"]
 
 [features]
 default = []
